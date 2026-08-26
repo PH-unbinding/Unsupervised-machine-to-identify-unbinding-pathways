@@ -47,8 +47,8 @@ from collections import defaultdict
 
 # Target = protein residues; reference = ligand with COM 
 
-input_top = 'data.gro'
-traj_paths = 'data.xtc'
+input_top = 'Hyd-WT-CO-SR-20ns-1.gro'
+traj_paths = 'Hyd-WT-CO-TauRAMD-Rep*-pbc-fit-*.xtc'
 
 u = mda.Universe(input_top)
 
@@ -59,10 +59,158 @@ ligand_resids = sorted(set(ligand.residues.resids))
 gt_df = pd.read_csv('ground_truth.csv')
 primary_trajs = set(gt_df.loc[gt_df['Class'] == 'primary', 'Trajectory'])
 
-protein_residues = u.select_atoms("protein").residues
-sampled_residues = protein_residues[::]  # [::x] gives the chance to skip every x-th residue
+sample_step = 1   # e.g. 5 to keep every 5th residue; 1 = no subsampling
+target_resid_ids = sorted(
+    res.resid for res in u.select_atoms("protein").residues[::sample_step]
 
-target_resid_ids = sorted([res.resid for res in sampled_residues])
-
-print(f"Selected {len(target_resid_ids)} protein residues (every xth)") 
+print(f"Selected {len(target_resid_ids)} protein residues")
 print("Target residue IDs:", target_resid_ids)
+
+
+
+
+# Sorting
+def sort_key(filepath):
+    match = re.search(r'(\d+)', os.path.basename(filepath))
+    return int(match.group(1)) if match else filepath
+
+
+traj_paths = sorted(
+    glob.glob('trajectory.xtc'),
+    key=sort_key
+)
+
+# Label creation
+def make_label(filename):
+    """
+    Hyd-WT-CO-TauRAMD-Rep1-pbc-fit-1.xtc
+    -> WT-CO1-01
+    """
+    match = re.match(
+        r'Hyd-(WT)-(CO)-TauRAMD-Rep(\d+)-pbc-fit-(\d+)',
+        filename
+    )
+    if match:
+        wt, co, rep, fit = match.groups()
+        return f"{wt}-{co}{rep}-{int(fit):02d}"
+    return os.path.splitext(filename)[0]
+
+
+# Distance computation (10% kept)
+def compute_distances(traj_file, top_file, ligand_resids, target_resid_ids, prefix):
+
+    u = mda.Universe(top_file, traj_file)
+
+    ligand = u.select_atoms(f"resid {' '.join(map(str, ligand_resids))}")
+    targets = u.select_atoms(
+        f"resid {' '.join(map(str, target_resid_ids))} and name CA"
+    )
+
+    distances = []
+
+    for ts in u.trajectory:
+        com = ligand.center_of_mass()
+        d = distance_array(com.reshape(1, 3), targets.positions)[0]
+        distances.append(d)
+
+    distances = np.asarray(distances)
+
+    total_frames = distances.shape[0]
+
+    # Keep last 0% of frames
+    cut = int(0.0 * total_frames)
+    distances = distances[cut:]
+
+    if distances.shape[0] == 0:
+        raise ValueError(f"{traj_file}: no frames left after 0% cut")
+
+    np.save(f"{prefix}.npy", distances)
+
+    print(
+        f"Saved: {prefix}.npy | "
+        f"Original frames: {total_frames} | "
+        f"Frames kept (0%): {distances.shape[0]} | "
+        f"Shape: {distances.shape}"
+    )
+
+# Main loop
+print(f"Found {len(traj_paths)} trajectories.")
+
+for traj_file in traj_paths:
+
+    if os.path.isfile(traj_file):
+
+        base_name = os.path.basename(traj_file)
+        prefix_name = make_label(base_name)
+
+        compute_distances(
+            traj_file,
+            input_top,
+            ligand_resids,
+            target_resid_ids,
+            prefix_name
+        )
+
+    else:
+        print(f"File not found: {traj_file}")
+
+
+file_pattern = "WT-CO*-*.npy"
+files        = sorted(glob.glob(file_pattern))
+
+if len(files) == 0:
+    raise FileNotFoundError("No WT-CO*-*.npy files found.")
+
+print(f"Found {len(files)} trajectory files.")
+
+frames_all = []
+label_map  = {}
+used_ids   = []
+
+for file in files:
+    base    = os.path.basename(file)
+    traj_id = os.path.splitext(base)[0]
+
+    try:
+        data = np.load(file, allow_pickle=True)
+        if data.size == 0:
+            print(f"Skipping empty file: {file}")
+            continue
+    except (EOFError, ValueError) as e:
+        print(f"Skipping corrupt file: {file} ({e})")
+        continue
+
+    idx = len(frames_all)
+    frames_all.append((idx, data))   # tuple format required by SHINE
+    label_map[idx] = traj_id
+    used_ids.append(traj_id)
+
+# Consistency check — all trajectories must have the same number of features
+sample_data      = frames_all[0][1]
+n_frames, N_atoms = sample_data.shape
+
+for idx, data in frames_all:
+    if data.shape[1] != N_atoms:
+        raise ValueError(f"Inconsistent atom count in {label_map[idx]}")
+
+print(f"Loaded {len(frames_all)} trajectories, {N_atoms} features each.")
+
+# Save for use in analysis script (medoid, silhouette, Calinski-Harabasz)
+frames_all_obj = np.array([f for _, f in frames_all], dtype=object)
+np.save("frames_all.npy", frames_all_obj, allow_pickle=True)
+np.save("label_map.npy",  label_map,      allow_pickle=True)
+print("Saved frames_all.npy and label_map.npy")
+
+# ============================================================
+# SHINE PARAMETERS
+# ============================================================
+sampling      = 'diversity'  # Sampling scheme {'diversity', 'quota', None}
+
+metric        = 'MSD'
+
+fracs         = [0.25, 0.5, 0.75, 1.0]
+
+merge_schemes = ['intra', 'inter', 'semi_sum', 'min', 'max']   # {'intra', 'inter', 'semi_sum', 'min', 'max'}
+
+t             = 2
+
