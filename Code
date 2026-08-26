@@ -41,3 +41,28 @@ from sklearn.metrics import (
 from datetime import datetime, date
 from scipy.cluster.hierarchy import dendrogram
 from collections import defaultdict
+
+
+
+
+# Target = protein residues; reference = ligand with COM 
+
+input_top = 'data.gro'
+traj_paths = 'data.xtc'
+
+u = mda.Universe(input_top)
+
+ligand = u.select_atoms("resname COL") # resname has to be updated depending on the labeling
+ligand_resids = sorted(set(ligand.residues.resids))
+
+# Load ground truth labels
+gt_df = pd.read_csv('ground_truth.csv')
+primary_trajs = set(gt_df.loc[gt_df['Class'] == 'primary', 'Trajectory'])
+
+protein_residues = u.select_atoms("protein").residues
+sampled_residues = protein_residues[::]  # [::x] gives the chance to skip every x-th residue
+
+target_resid_ids = sorted([res.resid for res in sampled_residues])
+
+print(f"Selected {len(target_resid_ids)} protein residues (every xth)") 
+print("Target residue IDs:", target_resid_ids)
