@@ -116,21 +116,17 @@ def compute_distances(traj_file, top_file, ligand_resids, target_resid_ids, pref
     distances = np.asarray(distances)
 
     total_frames = distances.shape[0]
-
-    # Keep last 0% of frames
-    cut = int(0.0 * total_frames)
+    cut = int(0.0 * total_frames)    # Currently keep 100% of frames;  cut = int(0.30 * total_frames) => keep 70% of frames
     distances = distances[cut:]
 
     if distances.shape[0] == 0:
-        raise ValueError(f"{traj_file}: no frames left after 0% cut")
+        raise ValueError(f"{traj_file}: no frames left after cut"
 
     np.save(f"{prefix}.npy", distances)
-
     print(
-        f"Saved: {prefix}.npy | "
-        f"Original frames: {total_frames} | "
-        f"Frames kept (0%): {distances.shape[0]} | "
-        f"Shape: {distances.shape}"
+        f"Saved {prefix}.npy | "
+        f"Frames kept: {distances.shape[0]} "
+        f"({100 * distances.shape[0] / total_frames:.1f}%)"
     )
 
 # Main loop
@@ -195,15 +191,13 @@ for idx, data in frames_all:
 
 print(f"Loaded {len(frames_all)} trajectories, {N_atoms} features each.")
 
-# Save for use in analysis script (medoid, silhouette, Calinski-Harabasz)
+# Save for use in analysis script (medoid, Silhouette, Calinski-Harabasz)
 frames_all_obj = np.array([f for _, f in frames_all], dtype=object)
 np.save("frames_all.npy", frames_all_obj, allow_pickle=True)
 np.save("label_map.npy",  label_map,      allow_pickle=True)
 print("Saved frames_all.npy and label_map.npy")
 
-# ============================================================
-# SHINE PARAMETERS
-# ============================================================
+# SHINE parameters
 sampling      = 'diversity'  # Sampling scheme {'diversity', 'quota', None}
 
 metric        = 'MSD'
